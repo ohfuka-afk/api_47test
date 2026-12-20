@@ -1,0 +1,1113 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>都道府県シルエットクイズ</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
+<style>
+  :root {
+    --panel-bg: rgba(15, 16, 36, 0.76);
+    --panel-blur: 12px;
+    --accent: #ff8fb8;
+    --accent-gold: #ffd479;
+    --text-main: #ffffff;
+    --text-sub: #cfd4ec;
+    --map-unsolved-solid: #8b92b8;
+    --map-unsolved-opacity: 0.52;
+    --map-solved: #f26ca7;
+    --map-current: #ffd479;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: #0b0c18;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
+    color: var(--text-main);
+    user-select: none;
+  }
+
+  /* 16:9 固定ステージ（背景画像はここで指定） */
+  #stage {
+    position: relative;
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: min(100vh, calc(100vw * 9 / 16));
+    background-color: #16182c;
+    background-image: url("bg.jpg");
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    display: grid;
+    grid-template-columns: 44% 1fr;
+    gap: 1.4%;
+    padding: 1.6%;
+    overflow: hidden;
+  }
+
+  /* おしゃれなすりガラス＋二重フレーム風パネル */
+  .glass-panel {
+    position: relative;
+    background: linear-gradient(145deg, rgba(24, 24, 52, 0.80), rgba(14, 15, 34, 0.84));
+    backdrop-filter: blur(var(--panel-blur));
+    -webkit-backdrop-filter: blur(var(--panel-blur));
+    border: 1.5px solid transparent;
+    border-radius: 18px;
+    background-clip: padding-box;
+    box-shadow:
+      0 10px 30px rgba(0, 0, 0, 0.42),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+      inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+
+  /* 外側のグラデーション縁（ピンク〜ホワイト〜ゴールド） */
+  .glass-panel::before {
+    content: "";
+    position: absolute;
+    inset: -1.5px;
+    border-radius: 19px;
+    padding: 1.5px;
+    background: linear-gradient(
+      135deg,
+      rgba(255, 168, 206, 0.85),
+      rgba(255, 255, 255, 0.35) 50%,
+      rgba(255, 218, 138, 0.85)
+    );
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  /* 左カラム（左上ロゴ・4:3カメラ枠・ヒント履歴） */
+  #left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 1.6%;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  /* 左上ロゴ（枠なし・1920x1080基準で 750x110） */
+  #title-bar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+  }
+
+  #header-logo {
+    display: block;
+    width: min(100%, 750px);
+    aspect-ratio: 750 / 110;
+    height: auto;
+    object-fit: contain;
+    filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.55));
+  }
+
+  /* 4:3 カメラガイド枠（サイズ絶対固定・角はしっかり直角） */
+  #camera-guide {
+    flex: 0 0 auto;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: rgba(10, 11, 24, 0.55);
+    border: 2px solid rgba(255, 218, 138, 0.72);
+    outline: 1px solid rgba(255, 255, 255, 0.25);
+    outline-offset: 2px;
+    border-radius: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.28);
+    font-size: clamp(14px, 1.4vw, 24px);
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+
+  /* 左下：ヒント履歴（2列×3行・ラベルなし・ふりがな位置ズレ防止） */
+  #hint-history {
+    flex: 1 1 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    gap: 8px 14px;
+    padding: 2.2% 3%;
+    overflow: hidden;
+  }
+
+  .history-item {
+    display: flex;
+    align-items: center;
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.03));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-left: 3px solid rgba(255, 143, 184, 0.35);
+    border-radius: 10px;
+    padding: 0 12px;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .history-item.revealed {
+    border-left: 3px solid var(--accent);
+    background: linear-gradient(135deg, rgba(255, 143, 184, 0.16), rgba(255, 255, 255, 0.06));
+  }
+
+  .history-value {
+    width: 100%;
+    font-size: clamp(15px, 1.55vw, 26px);
+    font-weight: 800;
+    line-height: 1.2;
+    padding-top: 0.35em; /* ふりがなが上で切れない余白 */
+    padding-bottom: 0.1em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-sub);
+  }
+
+  .history-item.revealed .history-value {
+    color: var(--text-main);
+  }
+
+  ruby {
+    ruby-position: over;
+  }
+  rt {
+    font-size: 0.45em;
+    font-weight: 700;
+    color: var(--accent-gold);
+    line-height: 1;
+  }
+
+  /* 右カラム（地図エリア・最新ヒント大表示） */
+  #right-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2%;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  /* 地図・シルエットエリア */
+  #map-panel {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #q-badge {
+    position: absolute;
+    top: 3%;
+    right: 3%;
+    padding: 0.42em 1.15em;
+    border-radius: 999px;
+    background: rgba(15, 16, 36, 0.72);
+    border: 1.5px solid rgba(255, 212, 121, 0.7);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    font-size: clamp(14px, 1.35vw, 22px);
+    font-weight: 800;
+    z-index: 5;
+    display: none; /* 表紙では非表示 */
+  }
+
+  #north-badge {
+    position: absolute;
+    top: 3%;
+    left: 3%;
+    padding: 0.4em 0.95em;
+    border-radius: 999px;
+    background: rgba(255, 212, 121, 0.22);
+    border: 1.5px solid var(--accent-gold);
+    color: var(--accent-gold);
+    font-size: clamp(13px, 1.2vw, 20px);
+    font-weight: 800;
+    z-index: 5;
+    display: none;
+  }
+
+  #silhouette-wrap {
+    width: 82%;
+    height: 82%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #silhouette-svg {
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    filter: drop-shadow(0 0 14px rgba(255, 143, 184, 0.45));
+  }
+
+  #japan-map-svg {
+    width: 96%;
+    height: 96%;
+    display: none;
+  }
+
+  /* 初期表示ロゴオーバーレイ（表紙用） */
+  #logo-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 8;
+    padding: 6%;
+  }
+
+  #logo-overlay img {
+    max-width: 90%;
+    max-height: 90%;
+    object-fit: contain;
+    filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.5));
+  }
+
+  /* マスコット表示枠（地図枠の右下・表紙では非表示） */
+  #mascot-box {
+    position: absolute;
+    right: 2.5%;
+    bottom: 2.5%;
+    width: 22%;
+    max-width: 165px;
+    aspect-ratio: 1 / 1;
+    z-index: 14;
+    pointer-events: none;
+    display: none;
+    align-items: flex-end;
+    justify-content: flex-end;
+  }
+
+  #mascot-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.55));
+    transition: transform 0.2s ease;
+  }
+
+  /* 地図パネル内の各種オーバーレイ（初期は非表示） */
+  #correct-overlay,
+  #incorrect-overlay,
+  #complete-overlay,
+  #error-overlay {
+    position: absolute;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 12;
+    text-align: center;
+    padding: 5%;
+    border-radius: 17px;
+  }
+
+  #correct-overlay {
+    background: rgba(15, 16, 36, 0.45);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+
+  #correct-answer-text {
+    font-size: clamp(32px, 4.6vw, 76px);
+    font-weight: 900;
+    color: #fff;
+    line-height: 1.2;
+    text-shadow: 0 4px 20px rgba(0, 0, 0, 0.85), 0 0 24px rgba(255, 143, 184, 0.7);
+  }
+
+  #incorrect-overlay {
+    background: rgba(45, 10, 22, 0.62);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+
+  #incorrect-mark {
+    font-size: clamp(180px, 32vw, 480px);
+    font-weight: 900;
+    color: #ff476f;
+    line-height: 0.72;
+    text-shadow: 0 8px 30px rgba(0, 0, 0, 0.78), 0 0 28px rgba(255, 71, 111, 0.45);
+  }
+
+  #incorrect-text {
+    margin-top: 0.15em;
+    font-size: clamp(36px, 4.8vw, 78px);
+    font-weight: 900;
+    letter-spacing: 0.18em;
+    color: #ffffff;
+    text-shadow: 0 4px 18px rgba(0, 0, 0, 0.88), 0 0 18px rgba(255, 71, 111, 0.65);
+  }
+
+  #complete-overlay {
+    background: rgba(15, 16, 36, 0.85);
+    backdrop-filter: blur(8px);
+  }
+
+  #complete-overlay h2 {
+    font-size: clamp(28px, 3.8vw, 62px);
+    color: var(--accent-gold);
+    margin-bottom: 12px;
+  }
+
+  #error-overlay {
+    background: rgba(30, 12, 18, 0.9);
+    font-size: clamp(14px, 1.3vw, 20px);
+    line-height: 1.6;
+  }
+
+  /* 右下：最新ヒント大表示（ラベルなし） */
+  #spotlight-panel {
+    flex: 0 0 22%;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 4%;
+    overflow: hidden;
+  }
+
+  #spotlight-text {
+    font-size: clamp(24px, 3.1vw, 52px);
+    font-weight: 900;
+    line-height: 1.15;
+    padding-top: 0.45em; /* ふりがな用余白 */
+    text-align: center;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* リセット確認モーダル */
+  #reset-modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.72);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+  }
+
+  #reset-box {
+    background: #1b1d38;
+    border: 2px solid var(--accent-gold);
+    border-radius: 16px;
+    padding: 28px 40px;
+    text-align: center;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  }
+
+  #reset-box h3 {
+    font-size: 26px;
+    margin-bottom: 12px;
+  }
+
+  #reset-box p {
+    font-size: 16px;
+    color: var(--text-sub);
+  }
+
+  /* ミュート通知トースト */
+  #mute-toast {
+    position: fixed;
+    top: 18px;
+    right: 22px;
+    background: rgba(15, 16, 36, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    color: #fff;
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 15px;
+    font-weight: 700;
+    z-index: 120;
+    display: none;
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <!-- 左カラム -->
+  <div id="left-col">
+    <!-- 左上のロゴ（枠なし・750×110比率・表紙の logo.png とは別ファイル） -->
+    <div id="title-bar">
+      <img id="header-logo" src="header_logo.png" alt="左上ロゴ" onerror="this.style.display='none'">
+    </div>
+
+    <div id="camera-guide">CAMERA 4:3</div>
+
+    <div id="hint-history" class="glass-panel">
+      <div class="history-item" id="hist-0"><span class="history-value">？？？</span></div>
+      <div class="history-item" id="hist-1"><span class="history-value">？？？</span></div>
+      <div class="history-item" id="hist-2"><span class="history-value">？？？</span></div>
+      <div class="history-item" id="hist-3"><span class="history-value">？？？</span></div>
+      <div class="history-item" id="hist-4"><span class="history-value">？？？</span></div>
+      <div class="history-item" id="hist-5"><span class="history-value">？？？</span></div>
+    </div>
+  </div>
+
+  <!-- 右カラム -->
+  <div id="right-col">
+    <div id="map-panel" class="glass-panel">
+      <div id="north-badge">▲ 北</div>
+      <div id="q-badge">第 0 問 / 47</div>
+
+      <!-- 開始前の表紙ロゴ -->
+      <div id="logo-overlay">
+        <img src="logo.png" alt="タイトルロゴ" onerror="this.style.display='none'">
+      </div>
+
+      <!-- 都道府県シルエット -->
+      <div id="silhouette-wrap">
+        <svg id="silhouette-svg" viewBox="0 0 500 500"></svg>
+      </div>
+
+      <!-- 日本全体地図（沖縄ワイプ付き） -->
+      <svg id="japan-map-svg" viewBox="0 0 1000 760"></svg>
+
+      <!-- 正解・不正解・完了・エラー -->
+      <div id="correct-overlay">
+        <div id="correct-answer-text"></div>
+      </div>
+      <div id="incorrect-overlay">
+        <div id="incorrect-mark">×</div>
+        <div id="incorrect-text">不正解</div>
+      </div>
+      <div id="complete-overlay">
+        <h2>全国制覇！</h2>
+        <p>全47都道府県をクリアしました</p>
+      </div>
+      <div id="error-overlay"></div>
+
+      <!-- マスコットキャラ -->
+      <div id="mascot-box">
+        <img id="mascot-img" src="mascot_normal.png" alt="マスコット" onerror="this.style.visibility='hidden'">
+      </div>
+    </div>
+
+    <div id="spotlight-panel" class="glass-panel">
+      <div id="spotlight-text">？？？</div>
+    </div>
+  </div>
+</div>
+
+<!-- リセット確認 -->
+<div id="reset-modal">
+  <div id="reset-box">
+    <h3>最初からやり直しますか？</h3>
+    <p>R または Enter で確定 ／ Esc でキャンセル</p>
+  </div>
+</div>
+
+<div id="mute-toast"></div>
+
+<script>
+(() => {
+  const MASCOT_IMAGES = {
+    normal: "mascot_normal.png",
+    correct: "mascot_correct.png",
+    wrong: "mascot_wrong.png"
+  };
+
+  // 全47都道府県データ（指定の修正＋常用外漢字にふりがな）
+  const PREFECTURES = [
+    { id: 1, name: "北海道", yomi: "ほっかいどう", hints: ["じゃがいも", "五稜郭（ごりょうかく）", "メロン", "知床（しれとこ）", "ジンギスカン", "札幌時計台"] },
+    { id: 2, name: "青森県", yomi: "あおもりけん", hints: ["にんにく", "奥入瀬渓流（おいらせけいりゅう）", "ほたて", "弘前公園", "りんご", "ねぶた祭"] },
+    { id: 3, name: "岩手県", yomi: "いわてけん", hints: ["わかめ", "龍泉洞（りゅうせんどう）", "南部鉄器", "小岩井農場", "わんこそば", "中尊寺金色堂"] },
+    { id: 4, name: "宮城県", yomi: "みやぎけん", hints: ["ずんだ", "瑞巌寺（ずいがんじ）", "笹かまぼこ", "秋保温泉（あきうおんせん）", "牛タン", "松島"] },
+    { id: 5, name: "秋田県", yomi: "あきたけん", hints: ["いぶりがっこ", "大潟富士（日本一低い山）", "稲庭うどん（いなにわうどん）", "田沢湖", "きりたんぽ", "なまはげ"] },
+    { id: 6, name: "山形県", yomi: "やまがたけん", hints: ["ラ・フランス", "山寺（立石寺）", "芋煮（いもに）", "蔵王（ざおう）", "さくらんぼ", "銀山温泉"] },
+    { id: 7, name: "福島県", yomi: "ふくしまけん", hints: ["あんぽ柿", "五色沼", "喜多方ラーメン", "大内宿（おおうちじゅく）", "桃", "鶴ヶ城"] },
+    { id: 8, name: "茨城県", yomi: "いばらきけん", hints: ["干し芋", "袋田の滝", "メロン", "国営ひたち海浜公園", "納豆", "偕楽園（かいらくえん）"] },
+    { id: 9, name: "栃木県", yomi: "とちぎけん", hints: ["かんぴょう", "華厳の滝（けごんのたき）", "餃子", "あしかがフラワーパーク", "とちおとめ", "日光東照宮"] },
+    { id: 10, name: "群馬県", yomi: "ぐんまけん", hints: ["こんにゃく", "吹割の滝（ふきわれのたき）", "焼きまんじゅう", "富岡製糸場", "下仁田ねぎ", "草津温泉"] },
+    { id: 11, name: "埼玉県", yomi: "さいたまけん", hints: ["さつまいも", "飯能アルプス", "草加せんべい", "時の鐘", "深谷ねぎ", "氷川神社"] },
+    { id: 12, name: "千葉県", yomi: "ちばけん", hints: ["梨", "鋸山（のこぎりやま）", "伊勢えび", "鴨川シーワールド", "落花生", "成田山新勝寺"] },
+    { id: 13, name: "東京都", yomi: "とうきょうと", hints: ["江戸切子", "奥多摩湖", "もんじゃ焼き", "浅草寺（せんそうじ）", "東京ばな奈", "東京タワー"] },
+    { id: 14, name: "神奈川県", yomi: "かながわけん", hints: ["しらす", "芦ノ湖（あしのこ）", "崎陽軒のシウマイ", "鶴岡八幡宮", "横浜中華街の肉まん", "鎌倉大仏"] },
+    { id: 15, name: "新潟県", yomi: "にいがたけん", hints: ["笹だんご", "清津峡（きよつきょう）", "のっぺ", "弥彦神社（やひこじんじゃ）", "コシヒカリ", "苗場"] },
+    { id: 16, name: "富山県", yomi: "とやまけん", hints: ["ほたるいか", "黒部峡谷トロッコ", "白えび", "瑞龍寺（ずいりゅうじ）", "ます寿し", "立山黒部アルペンルート"] },
+    { id: 17, name: "石川県", yomi: "いしかわけん", hints: ["加賀友禅（かがゆうぜん）", "ひがし茶屋街", "のどぐろ", "千里浜なぎさドライブウェイ", "金箔ソフト", "兼六園"] },
+    { id: 18, name: "福井県", yomi: "ふくいけん", hints: ["越前がに", "永平寺", "若狭塗箸（わかさぬりばし）", "東尋坊（とうじんぼう）", "越前おろしそば", "福井県立恐竜博物館"] },
+    { id: 19, name: "山梨県", yomi: "やまなしけん", hints: ["枯露柿（ころがき）", "忍野八海（おしのはっかい）", "ほうとう", "昇仙峡（しょうせんきょう）", "シャインマスカット", "河口湖"] },
+    { id: 20, name: "長野県", yomi: "ながのけん", hints: ["おやき", "地獄谷野猿公苑", "わさび", "善光寺", "信州そば", "松本城"] },
+    { id: 21, name: "岐阜県", yomi: "ぎふけん", hints: ["朴葉みそ（ほおばみそ）", "モネの池", "飛騨牛", "下呂温泉", "栗きんとん", "白川郷"] },
+    { id: 22, name: "静岡県", yomi: "しずおかけん", hints: ["わさび", "久能山東照宮", "うなぎ", "白糸の滝", "お茶", "三保の松原"] },
+    { id: 23, name: "愛知県", yomi: "あいちけん", hints: ["八丁味噌", "犬山城", "手羽先", "熱田神宮", "ひつまぶし", "愛・地球博記念公園"] },
+    { id: 24, name: "三重県", yomi: "みえけん", hints: ["伊勢うどん", "夫婦岩（めおといわ）", "松阪牛", "なばなの里", "伊勢えび", "伊勢神宮"] },
+    { id: 25, name: "滋賀県", yomi: "しがけん", hints: ["近江牛", "彦根城", "赤こんにゃく", "メタセコイア並木", "ふなずし", "琵琶湖"] },
+    { id: 26, name: "京都府", yomi: "きょうとふ", hints: ["八つ橋", "天橋立（あまのはしだて）", "京野菜", "伏見稲荷大社", "宇治抹茶", "清水寺"] },
+    { id: 27, name: "大阪府", yomi: "おおさかふ", hints: ["551の豚まん", "通天閣", "お好み焼き", "海遊館", "たこ焼き", "吉本新喜劇"] },
+    { id: 28, name: "兵庫県", yomi: "ひょうごけん", hints: ["明石焼き", "日本のへそ", "神戸牛", "有馬温泉", "いかなごのくぎ煮", "姫路城"] },
+    { id: 29, name: "奈良県", yomi: "ならけん", hints: ["柿の葉寿司", "吉野山", "三輪そうめん", "法隆寺", "奈良漬け", "東大寺（奈良公園）"] },
+    { id: 30, name: "和歌山県", yomi: "わかやまけん", hints: ["グリーンソフト", "那智の滝", "紀州梅干し", "高野山", "みかん", "アドベンチャーワールド"] },
+    { id: 31, name: "鳥取県", yomi: "とっとりけん", hints: ["らっきょう", "三徳山投入堂", "二十世紀梨", "白兎海岸（はくとかいがん）", "松葉がに", "鳥取砂丘"] },
+    { id: 32, name: "島根県", yomi: "しまねけん", hints: ["宍道湖しじみ", "松江城", "出雲そば", "石見銀山", "しまね和牛", "出雲大社"] },
+    { id: 33, name: "岡山県", yomi: "おかやまけん", hints: ["きびだんご", "後楽園", "マスカット", "蒜山高原（ひるぜんこうげん）", "白桃", "倉敷美観地区"] },
+    { id: 34, name: "広島県", yomi: "ひろしまけん", hints: ["あなごめし", "しまなみ海道", "もみじ饅頭", "原爆ドーム", "牡蠣（かき）", "厳島神社"] },
+    { id: 35, name: "山口県", yomi: "やまぐちけん", hints: ["瓦そば", "錦帯橋（きんたいきょう）", "ういろう", "秋吉台", "ふぐ", "角島大橋"] },
+    { id: 36, name: "徳島県", yomi: "とくしまけん", hints: ["すだち", "祖谷のかずら橋（いやのかずらばし）", "阿波尾鶏（あわおどり）", "大塚国際美術館", "なると金時", "鳴門の渦潮"] },
+    { id: 37, name: "香川県", yomi: "かがわけん", hints: ["骨付鳥", "父母ヶ浜（ちちぶがはま）", "和三盆（わさんぼん）", "栗林公園（りつりんこうえん）", "讃岐うどん", "金刀比羅宮（ことひらぐう）"] },
+    { id: 38, name: "愛媛県", yomi: "えひめけん", hints: ["鯛めし", "松山城", "今治タオル", "しまなみ海道", "みかん", "道後温泉"] },
+    { id: 39, name: "高知県", yomi: "こうちけん", hints: ["ゆず", "室戸岬", "土佐ジロー", "桂浜", "かつおのたたき", "四万十川"] },
+    { id: 40, name: "福岡県", yomi: "ふくおかけん", hints: ["水炊き", "太宰府天満宮", "とんこつラーメン", "門司港レトロ", "明太子", "中洲・天神"] },
+    { id: 41, name: "佐賀県", yomi: "さがけん", hints: ["呼子のイカ（よぶこのいか）", "祐徳稲荷神社", "有田焼", "吉野ヶ里遺跡", "嬉野茶（うれしのちゃ）", "虹の松原"] },
+    { id: 42, name: "長崎県", yomi: "ながさきけん", hints: ["ちゃんぽん", "軍艦島", "カステラ", "グラバー園", "佐世保バーガー", "ハウステンボス"] },
+    { id: 43, name: "熊本県", yomi: "くまもとけん", hints: ["からし蓮根", "黒川温泉", "馬刺し", "通潤橋（つうじゅんきょう）", "くまモン・デコポン", "阿蘇山"] },
+    { id: 44, name: "大分県", yomi: "おおいたけん", hints: ["とり天", "宇佐神宮", "かぼす", "由布院温泉", "関あじ・関さば", "別府地獄めぐり"] },
+    { id: 45, name: "宮崎県", yomi: "みやざきけん", hints: ["チキン南蛮", "高千穂峡", "マンゴー", "鬼の洗濯板", "地鶏の炭火焼", "サンメッセ日南"] },
+    { id: 46, name: "鹿児島県", yomi: "かごしまけん", hints: ["きびなご", "霧島神宮", "さつま揚げ", "仙巌園（せんがんえん）", "黒豚（しろくま）", "桜島"] },
+    { id: 47, name: "沖縄県", yomi: "おきなわけん", hints: ["サーターアンダギー", "万座毛（まんざもう）", "ゴーヤーチャンプルー", "首里城", "海ぶどう", "美ら海水族館"] }
+  ];
+
+  // かっこ書きの読み仮名を <ruby> に自動変換
+  function formatRuby(text) {
+    return text.replace(/([一-龥々ヶ]+)（([ぁ-んー]+)）/g, "<ruby>$1<rt>$2</rt></ruby>");
+  }
+
+  const STORAGE_KEY = "pref_quiz_obs_v1";
+  let state = {
+    started: false,
+    order: [],
+    currentIndex: 0,
+    solvedIds: [],
+    step: 0,        // 0:問題 1:特産1 2:名所1 3:特産2 4:北を上へ 5:名所2 6:特産3 7:名所3
+    angle: 90,
+    phase: "quiz",  // "quiz" | "correct" | "map" | "complete"
+    wrongOpen: false,
+    muted: false
+  };
+  let undoStack = [];
+  let resetModalOpen = false;
+  let featuresMap = new Map();
+  let audioCtx = null;
+
+  function playTone(freq, duration, type = "sine", vol = 0.14, delay = 0) {
+    if (state.muted) return;
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime + delay);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + delay + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(audioCtx.currentTime + delay);
+    osc.stop(audioCtx.currentTime + delay + duration);
+  }
+
+  function playSE(kind) {
+    if (kind === "hint") playTone(660, 0.12, "triangle", 0.12);
+    if (kind === "rotate") { playTone(520, 0.15, "sine", 0.12); playTone(780, 0.18, "sine", 0.12, 0.1); }
+    if (kind === "correct") { playTone(880, 0.16, "triangle", 0.18, 0); playTone(1174, 0.28, "triangle", 0.2, 0.12); }
+    if (kind === "map") { playTone(523, 0.12, "sine", 0.15, 0); playTone(659, 0.12, "sine", 0.15, 0.08); playTone(1046, 0.28, "sine", 0.16, 0.16); }
+    if (kind === "wrong") { playTone(185, 0.22, "sawtooth", 0.13, 0); playTone(165, 0.3, "sawtooth", 0.13, 0.16); }
+  }
+
+  function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  function randomAngle() {
+    return 45 + Math.floor(Math.random() * 271); // 45〜315度（最初から違う向き）
+  }
+
+  function saveState() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_) {}
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.order) && parsed.order.length === 47) {
+          state = Object.assign(state, parsed);
+          return;
+        }
+      }
+    } catch (_) {}
+    initNewGame();
+  }
+
+  function initNewGame() {
+    state.started = false;
+    state.order = shuffle(PREFECTURES.map(p => p.id));
+    state.currentIndex = 0;
+    state.solvedIds = [];
+    state.step = 0;
+    state.angle = randomAngle();
+    state.phase = "quiz";
+    state.wrongOpen = false;
+    undoStack = [];
+    saveState();
+  }
+
+  function pushUndo() {
+    undoStack.push(JSON.stringify(state));
+    if (undoStack.length > 40) undoStack.shift();
+  }
+
+  // 離島を除いた最大のポリゴン（本島）だけを抽出
+  function keepLargestPolygon(feature) {
+    const g = feature.geometry;
+    if (!g || g.type !== "MultiPolygon") return feature;
+    let best = null;
+    let maxLen = -1;
+    for (const poly of g.coordinates) {
+      const outer = poly[0];
+      if (outer && outer.length > maxLen) {
+        maxLen = outer.length;
+        best = poly;
+      }
+    }
+    if (!best) return feature;
+    return {
+      type: "Feature",
+      properties: feature.properties,
+      geometry: { type: "Polygon", coordinates: best }
+    };
+  }
+
+  function getCurrentPref() {
+    const id = state.order[state.currentIndex];
+    return PREFECTURES.find(p => p.id === id) || PREFECTURES[0];
+  }
+
+  function setMascot(mood) {
+    const img = document.getElementById("mascot-img");
+    const target = MASCOT_IMAGES[mood] || MASCOT_IMAGES.normal;
+    if (img.getAttribute("src") !== target) {
+      img.style.visibility = "visible";
+      img.setAttribute("src", target);
+    }
+  }
+
+  function renderSilhouette(prefId, angle, animate) {
+    const svg = d3.select("#silhouette-svg");
+    svg.selectAll("*").remove();
+    const feat = featuresMap.get(prefId);
+    if (!feat) return;
+    const projection = d3.geoMercator().fitExtent([[36, 36], [464, 464]], feat);
+    const path = d3.geoPath().projection(projection);
+    const g = svg.append("g")
+      .style("transform-origin", "250px 250px")
+      .style("transition", animate ? "transform 0.7s cubic-bezier(0.22, 1, 0.36, 1)" : "none")
+      .style("transform", `rotate(${angle}deg)`);
+
+    g.append("path")
+      .datum(feat)
+      .attr("d", path)
+      .attr("fill", "#ff9ec4")
+      .attr("stroke", "#ffffff")
+      .attr("stroke-width", 4)
+      .attr("stroke-linejoin", "round");
+  }
+
+  function renderJapanMap(highlightId) {
+    const svg = d3.select("#japan-map-svg");
+    svg.selectAll("*").remove();
+    const allMain = [];
+    let okinawaFeat = null;
+
+    featuresMap.forEach((feat, id) => {
+      if (id === 47) okinawaFeat = feat;
+      else allMain.push(feat);
+    });
+
+    if (allMain.length === 0) return;
+    const fcMain = { type: "FeatureCollection", features: allMain };
+    const projMain = d3.geoMercator().fitExtent([[40, 20], [960, 740]], fcMain);
+    const pathMain = d3.geoPath().projection(projMain);
+
+    const unsolved = [];
+    const solved = [];
+    let current = null;
+
+    allMain.forEach(feat => {
+      const id = feat.properties._id;
+      if (id === highlightId) current = feat;
+      else if (state.solvedIds.includes(id)) solved.push(feat);
+      else unsolved.push(feat);
+    });
+
+    // 1. 未回答（グレー）：単色グループ＋同色ストロークで境界線（切れ目）を完全に消す
+    const unsolvedGroup = svg.append("g").attr("opacity", "var(--map-unsolved-opacity)");
+    unsolved.forEach(feat => {
+      unsolvedGroup.append("path")
+        .datum(feat)
+        .attr("d", pathMain)
+        .attr("fill", "var(--map-unsolved-solid)")
+        .attr("stroke", "var(--map-unsolved-solid)")
+        .attr("stroke-width", 1.4)
+        .attr("stroke-linejoin", "round");
+    });
+
+    // 2. 正解済み：境界線あり
+    solved.forEach(feat => {
+      svg.append("path")
+        .datum(feat)
+        .attr("d", pathMain)
+        .attr("fill", "var(--map-solved)")
+        .attr("stroke", "rgba(255, 255, 255, 0.72)")
+        .attr("stroke-width", 1.1)
+        .attr("stroke-linejoin", "round");
+    });
+
+    // 3. 今回の正解：ハイライト＋くっきり境界線
+    if (current) {
+      svg.append("path")
+        .datum(current)
+        .attr("d", pathMain)
+        .attr("fill", "var(--map-current)")
+        .attr("stroke", "#ffffff")
+        .attr("stroke-width", 2.5)
+        .attr("stroke-linejoin", "round");
+    }
+
+    // 沖縄ワイプ枠（SVG内座標で完全中央揃え）
+    const box = { x: 48, y: 48, w: 230, h: 195 };
+    svg.append("rect")
+      .attr("x", box.x).attr("y", box.y).attr("width", box.w).attr("height", box.h)
+      .attr("rx", 12)
+      .attr("fill", "rgba(15, 16, 36, 0.6)")
+      .attr("stroke", "rgba(255, 218, 138, 0.55)")
+      .attr("stroke-width", 1.8);
+
+    svg.append("text")
+      .attr("x", box.x + 14).attr("y", box.y + 26)
+      .attr("fill", "#cfd4ec")
+      .attr("font-size", 16)
+      .attr("font-weight", 700)
+      .text("沖縄県");
+
+    if (okinawaFeat) {
+      const projOki = d3.geoMercator().fitExtent(
+        [[box.x + 28, box.y + 38], [box.x + box.w - 28, box.y + box.h - 22]],
+        okinawaFeat
+      );
+      const pathOki = d3.geoPath().projection(projOki);
+      const isCurrent = highlightId === 47;
+      const isSolved = state.solvedIds.includes(47);
+      if (isCurrent) {
+        svg.append("path")
+          .datum(okinawaFeat)
+          .attr("d", pathOki)
+          .attr("fill", "var(--map-current)")
+          .attr("stroke", "#ffffff")
+          .attr("stroke-width", 2.5)
+          .attr("stroke-linejoin", "round");
+      } else if (isSolved) {
+        svg.append("path")
+          .datum(okinawaFeat)
+          .attr("d", pathOki)
+          .attr("fill", "var(--map-solved)")
+          .attr("stroke", "rgba(255, 255, 255, 0.72)")
+          .attr("stroke-width", 1.1)
+          .attr("stroke-linejoin", "round");
+      } else {
+        svg.append("path")
+          .datum(okinawaFeat)
+          .attr("d", pathOki)
+          .attr("opacity", "var(--map-unsolved-opacity)")
+          .attr("fill", "var(--map-unsolved-solid)")
+          .attr("stroke", "none");
+      }
+    }
+  }
+
+  function renderUI(animateRotate = false) {
+    const pref = getCurrentPref();
+    const logoOverlay = document.getElementById("logo-overlay");
+    const mascotBox = document.getElementById("mascot-box");
+    const silWrap = document.getElementById("silhouette-wrap");
+    const mapSvg = document.getElementById("japan-map-svg");
+    const correctOv = document.getElementById("correct-overlay");
+    const incorrectOv = document.getElementById("incorrect-overlay");
+    const completeOv = document.getElementById("complete-overlay");
+    const northBadge = document.getElementById("north-badge");
+    const qBadge = document.getElementById("q-badge");
+    const spotlight = document.getElementById("spotlight-text");
+
+    if (!state.started) {
+      logoOverlay.style.display = "flex";
+      mascotBox.style.display = "none";
+      qBadge.style.display = "none";
+      silWrap.style.display = "none";
+      mapSvg.style.display = "none";
+      correctOv.style.display = "none";
+      incorrectOv.style.display = "none";
+      completeOv.style.display = "none";
+      northBadge.style.display = "none";
+      spotlight.innerHTML = "？？？";
+      for (let i = 0; i < 6; i++) {
+        const el = document.getElementById("hist-" + i);
+        el.classList.remove("revealed");
+        el.querySelector(".history-value").innerHTML = "？？？";
+      }
+      setMascot("normal");
+      return;
+    }
+
+    logoOverlay.style.display = "none";
+    mascotBox.style.display = "flex";
+    qBadge.style.display = "block";
+    qBadge.textContent = `第 ${Math.min(state.currentIndex + 1, 47)} 問 / 47`;
+
+    // ヒント表示（step 4 は北を上にする）
+    const revealedHints = [];
+    if (state.step >= 1) revealedHints.push(pref.hints[0]);
+    if (state.step >= 2) revealedHints.push(pref.hints[1]);
+    if (state.step >= 3) revealedHints.push(pref.hints[2]);
+    if (state.step >= 5) revealedHints.push(pref.hints[3]);
+    if (state.step >= 6) revealedHints.push(pref.hints[4]);
+    if (state.step >= 7) revealedHints.push(pref.hints[5]);
+
+    for (let i = 0; i < 6; i++) {
+      const el = document.getElementById("hist-" + i);
+      const val = el.querySelector(".history-value");
+      if (revealedHints[i]) {
+        el.classList.add("revealed");
+        val.innerHTML = formatRuby(revealedHints[i]);
+      } else {
+        el.classList.remove("revealed");
+        val.innerHTML = "？？？";
+      }
+    }
+
+    // 右下スポットライト
+    if (state.step === 0) spotlight.innerHTML = "？？？";
+    else if (state.step === 1) spotlight.innerHTML = formatRuby(pref.hints[0]);
+    else if (state.step === 2) spotlight.innerHTML = formatRuby(pref.hints[1]);
+    else if (state.step === 3) spotlight.innerHTML = formatRuby(pref.hints[2]);
+    else if (state.step === 4) spotlight.innerHTML = "正しい方角になりました！";
+    else if (state.step === 5) spotlight.innerHTML = formatRuby(pref.hints[3]);
+    else if (state.step === 6) spotlight.innerHTML = formatRuby(pref.hints[4]);
+    else if (state.step >= 7) spotlight.innerHTML = formatRuby(pref.hints[5]);
+
+    // フェーズ別表示
+    correctOv.style.display = "none";
+    incorrectOv.style.display = "none";
+    completeOv.style.display = "none";
+
+    if (state.phase === "complete") {
+      silWrap.style.display = "none";
+      mapSvg.style.display = "block";
+      northBadge.style.display = "none";
+      renderJapanMap(null);
+      completeOv.style.display = "flex";
+      setMascot("correct");
+      return;
+    }
+
+    if (state.phase === "map") {
+      silWrap.style.display = "none";
+      mapSvg.style.display = "block";
+      northBadge.style.display = "none";
+      renderJapanMap(pref.id);
+      setMascot("correct");
+      return;
+    }
+
+    // quiz または correct フェーズ
+    silWrap.style.display = "flex";
+    mapSvg.style.display = "none";
+    const displayAngle = (state.phase === "correct" || state.step >= 4) ? 0 : state.angle;
+    northBadge.style.display = (displayAngle === 0) ? "block" : "none";
+    renderSilhouette(pref.id, displayAngle, animateRotate);
+
+    if (state.phase === "correct") {
+      correctOv.style.display = "flex";
+      document.getElementById("correct-answer-text").innerHTML = `〇 <ruby>${pref.name}<rt>${pref.yomi}</rt></ruby>`;
+      setMascot("correct");
+    } else if (state.wrongOpen) {
+      incorrectOv.style.display = "flex";
+      setMascot("wrong");
+    } else {
+      setMascot("normal");
+    }
+  }
+
+  function showMuteToast() {
+    const t = document.getElementById("mute-toast");
+    t.textContent = state.muted ? "効果音：OFF" : "効果音：ON";
+    t.style.display = "block";
+    clearTimeout(window._muteTimer);
+    window._muteTimer = setTimeout(() => { t.style.display = "none"; }, 1200);
+  }
+
+  // キーボード操作
+  window.addEventListener("keydown", (e) => {
+    const key = e.key.toLowerCase();
+    if ([" ", "enter", "escape", "a", "z", "r", "m"].includes(key)) {
+      e.preventDefault();
+    }
+
+    // リセット確認モーダル中
+    if (resetModalOpen) {
+      if (key === "r" || key === "enter") {
+        resetModalOpen = false;
+        document.getElementById("reset-modal").style.display = "none";
+        initNewGame();
+        renderUI(false);
+      } else if (key === "escape") {
+        resetModalOpen = false;
+        document.getElementById("reset-modal").style.display = "none";
+      }
+      return;
+    }
+
+    if (key === "m") {
+      state.muted = !state.muted;
+      saveState();
+      showMuteToast();
+      return;
+    }
+
+    if (key === "r") {
+      resetModalOpen = true;
+      document.getElementById("reset-modal").style.display = "flex";
+      return;
+    }
+
+    if (key === "z") {
+      if (undoStack.length > 0) {
+        state = JSON.parse(undoStack.pop());
+        saveState();
+        renderUI(false);
+      }
+      return;
+    }
+
+    // 開始前（ロゴ画面）
+    if (!state.started) {
+      if (key === "enter" || key === "a") {
+        pushUndo();
+        state.started = true;
+        saveState();
+        renderUI(false);
+      }
+      return;
+    }
+
+    if (state.phase === "complete") return;
+
+    if (key === "a" && state.phase === "quiz" && !state.wrongOpen) {
+      if (state.step < 7) {
+        pushUndo();
+        state.step++;
+        playSE(state.step === 4 ? "rotate" : "hint");
+        saveState();
+        renderUI(state.step === 4);
+      }
+      return;
+    }
+
+    if (key === " ") {
+      if (state.phase === "quiz") {
+        pushUndo();
+        state.wrongOpen = !state.wrongOpen;
+        if (state.wrongOpen) playSE("wrong");
+        saveState();
+        renderUI(false);
+      }
+      return;
+    }
+
+    if (key === "enter") {
+      pushUndo();
+      if (state.phase === "quiz") {
+        state.wrongOpen = false;
+        state.phase = "correct";
+        playSE("correct");
+        saveState();
+        renderUI(true);
+      } else if (state.phase === "correct") {
+        const pref = getCurrentPref();
+        if (!state.solvedIds.includes(pref.id)) state.solvedIds.push(pref.id);
+        state.phase = "map";
+        playSE("map");
+        saveState();
+        renderUI(false);
+      } else if (state.phase === "map") {
+        if (state.currentIndex + 1 >= 47) {
+          state.phase = "complete";
+        } else {
+          state.currentIndex++;
+          state.step = 0;
+          state.angle = randomAngle();
+          state.phase = "quiz";
+          state.wrongOpen = false;
+        }
+        saveState();
+        renderUI(false);
+      }
+    }
+  });
+
+  // 地図データの読み込みと起動
+  async function boot() {
+    loadState();
+    renderUI(false);
+    try {
+      const url = "https://raw.githubusercontent.com/dataofjapan/land/master/japan.topojson";
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("地図データの取得に失敗しました");
+      const topo = await res.json();
+      const objKey = Object.keys(topo.objects)[0];
+      const geo = topojson.feature(topo, topo.objects[objKey]);
+      geo.features.forEach(f => {
+        const id = Number(f.properties.id || f.id);
+        if (id >= 1 && id <= 47) {
+          const cleaned = keepLargestPolygon(f);
+          cleaned.properties = cleaned.properties || {};
+          cleaned.properties._id = id;
+          featuresMap.set(id, cleaned);
+        }
+      });
+      renderUI(false);
+    } catch (err) {
+      const errOv = document.getElementById("error-overlay");
+      errOv.style.display = "flex";
+      errOv.innerHTML = "地図データの読み込みに失敗しました。<br>インターネット接続を確認してページを再読み込みしてください。";
+      console.error(err);
+    }
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>
